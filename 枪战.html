@@ -1,0 +1,712 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>枪林弹雨 · 魂斗风射击游戏</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { width:100%; height:100%; background:#070a0e; overflow:hidden; font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif; touch-action:none; }
+  #wrap { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; }
+  #stage { position:relative; }
+  canvas { display:block; background:#0d1418; border-radius:6px; box-shadow:0 10px 40px rgba(0,0,0,.6); }
+
+  /* ===== 覆盖层：菜单 / 结算 ===== */
+  .overlay { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:18px; background:rgba(6,10,14,.82); color:#eaf2f5; text-align:center; padding:24px; z-index:20; }
+  .overlay.hidden { display:none; }
+  .title { font-size:clamp(28px,6vw,52px); font-weight:900; letter-spacing:4px; color:#ffd76a; text-shadow:0 0 18px rgba(255,180,60,.45); }
+  .subtitle { font-size:clamp(13px,2.4vw,16px); color:#9fb6bf; line-height:1.9; }
+  .btn { cursor:pointer; border:none; border-radius:12px; padding:14px 34px; font-size:clamp(16px,3vw,20px); font-weight:700; color:#08131a; background:linear-gradient(135deg,#ffd76a,#ff9d4d); box-shadow:0 6px 18px rgba(255,150,60,.35); transition:transform .12s ease, filter .12s ease; }
+  .btn:active { transform:scale(.95); filter:brightness(1.1); }
+  .btn.secondary { background:linear-gradient(135deg,#7fd0ff,#4d8dff); color:#06121c; }
+  .btn-row { display:flex; gap:16px; flex-wrap:wrap; justify-content:center; }
+  .keys { display:grid; grid-template-columns:auto auto; gap:6px 16px; font-size:clamp(12px,2.2vw,14px); color:#c3d4da; text-align:left; }
+  .keys b { color:#ffd76a; }
+  .result-title { font-size:clamp(26px,5vw,40px); font-weight:900; }
+  .win { color:#7dffb0; }
+  .lose { color:#ff7d7d; }
+  .stats { color:#c3d4da; font-size:15px; line-height:1.8; }
+
+  /* ===== 触屏虚拟按键 ===== */
+  #pad { position:absolute; left:0; right:0; bottom:10px; display:none; justify-content:space-between; padding:0 16px; z-index:15; pointer-events:none; }
+  #pad.show { display:flex; }
+  .pad-group { display:flex; gap:14px; pointer-events:auto; }
+  .pad-btn { width:62px; height:62px; border-radius:50%; background:rgba(255,255,255,.14); border:1.5px solid rgba(255,255,255,.3); color:#fff; font-size:22px; display:flex; align-items:center; justify-content:center; user-select:none; }
+  .pad-btn.active { background:rgba(255,215,106,.4); }
+  .pad-btn.big { width:72px; height:72px; background:rgba(255,120,80,.25); border-color:rgba(255,150,110,.5); }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="stage">
+    <canvas id="game"></canvas>
+
+    <!-- 主菜单 -->
+    <div id="menu" class="overlay">
+      <div class="title">枪林弹雨</div>
+      <div class="subtitle">横版射击 · 双人协作 · 伪 3D 视差战场<br>消灭全部敌军，守住阵地！</div>
+      <div class="btn-row">
+        <button class="btn" id="btnSolo">单人出击</button>
+        <button class="btn secondary" id="btnDuo">双人协作</button>
+      </div>
+      <div class="keys">
+        <span><b>玩家1</b></span><span>A / D 移动 · W 跳跃 · J 射击</span>
+        <span><b>玩家2</b></span><span>← / → 移动 · ↑ 跳跃 · / 射击</span>
+        <span><b>手机</b></span><span>屏幕左下方向键，右下跳跃 / 射击</span>
+      </div>
+    </div>
+
+    <!-- 结算 -->
+    <div id="over" class="overlay hidden">
+      <div id="resultTitle" class="result-title win">胜利</div>
+      <div id="resultStats" class="stats"></div>
+      <div class="btn-row">
+        <button class="btn" id="btnRestart">再来一局</button>
+        <button class="btn secondary" id="btnMenu">返回菜单</button>
+      </div>
+    </div>
+
+    <!-- 触屏按键 -->
+    <div id="pad">
+      <div class="pad-group">
+        <div class="pad-btn" data-k="left">◀</div>
+        <div class="pad-btn" data-k="right">▶</div>
+      </div>
+      <div class="pad-group">
+        <div class="pad-btn" data-k="jump">⤒</div>
+        <div class="pad-btn big" data-k="shoot">●</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+  /* ================= 基础常量 ================= */
+  var VIEW_W = 960, VIEW_H = 540;
+  var WORLD_W = 2400;
+  var GROUND_Y = 460;
+  var GRAVITY = 0.55;
+  var WORLD_TOP = 0;
+
+  var canvas = document.getElementById("game");
+  var ctx = canvas.getContext("2d");
+  var dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = VIEW_W * dpr;
+  canvas.height = VIEW_H * dpr;
+  ctx.scale(dpr, dpr);
+
+  var stage = document.getElementById("stage");
+
+  /* ================= 自适应 ================= */
+  function fit(){
+    var s = Math.min(window.innerWidth / VIEW_W, window.innerHeight / VIEW_H);
+    var w = Math.floor(VIEW_W * s), h = Math.floor(VIEW_H * s);
+    canvas.style.width = w + "px";
+    canvas.style.height = h + "px";
+    stage.style.width = w + "px";
+    stage.style.height = h + "px";
+  }
+  window.addEventListener("resize", fit);
+  fit();
+
+  /* ================= 游戏状态 ================= */
+  var STATE = { MENU:0, PLAYING:1, OVER:2 };
+  var state = STATE.MENU;
+  var mode = 1; // 1 单人, 2 双人
+  var players = [];
+  var enemies = [];
+  var bullets = [];
+  var particles = [];
+  var waveQueue = [];
+  var waveIndex = 0;
+  var waveTimer = 0;
+  var score = 0;
+  var camX = 0;
+  var frame = 0;
+
+  /* 平台（世界坐标，y 为顶部） */
+  var platforms = [
+    {x:300,  y:380, w:160, h:16},
+    {x:620,  y:320, w:160, h:16},
+    {x:980,  y:380, w:160, h:16},
+    {x:1300, y:320, w:160, h:16},
+    {x:1650, y:380, w:160, h:16},
+    {x:1950, y:320, w:160, h:16}
+  ];
+
+  /* 波次配置：grunt 步兵, gunner 枪手 */
+  var WAVES = [
+    [["grunt"],["grunt"],["grunt"],["grunt"]],
+    [["grunt"],["grunt"],["gunner"],["gunner"]],
+    [["grunt"],["grunt"],["grunt"],["gunner"],["gunner"],["gunner"]]
+  ];
+
+  /* ================= 输入 ================= */
+  var keys = {};
+  var touch = { left:false, right:false, jump:false, shoot:false };
+
+  var KEYMAP = {
+    P1: { left:"KeyA", right:"KeyD", jump:"KeyW", shoot:"KeyJ" },
+    P2: { left:"ArrowLeft", right:"ArrowRight", jump:"ArrowUp", shoot:"Slash" }
+  };
+
+  window.addEventListener("keydown", function(e){
+    if(["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Space","Slash"].indexOf(e.code) >= 0) e.preventDefault();
+    keys[e.code] = true;
+  });
+  window.addEventListener("keyup", function(e){ keys[e.code] = false; });
+  // 窗口失焦时清空按键状态，避免按键卡住导致方向失控
+  window.addEventListener("blur", function(){ keys = {}; });
+
+  /* 清理输入缓存：死亡 / 重开 / 结算时调用，杜绝残留按键状态卡住移动 */
+  function resetInputs(){
+    keys = {};
+    touch.left = false; touch.right = false; touch.jump = false; touch.shoot = false;
+    padBtns.forEach(function(el){ el.classList.remove("active"); });
+  }
+  /* 仅清理某一名玩家对应的按键缓存（另一名存活玩家不受影响） */
+  function clearPlayerInputs(id){
+    var map = id === 1 ? KEYMAP.P1 : KEYMAP.P2;
+    Object.keys(map).forEach(function(k){ delete keys[map[k]]; });
+    if(id === 1){ touch.left = touch.right = touch.jump = touch.shoot = false; }
+  }
+
+  /* 触屏按钮 */
+  var padBtns = document.querySelectorAll(".pad-btn");
+  function bindPad(el, k){
+    var on = function(e){ e.preventDefault(); touch[k] = true; el.classList.add("active"); };
+    var off = function(e){ e.preventDefault(); touch[k] = false; el.classList.remove("active"); };
+    el.addEventListener("pointerdown", on);
+    el.addEventListener("pointerup", off);
+    el.addEventListener("pointerleave", off);
+    el.addEventListener("pointercancel", off);
+  }
+  padBtns.forEach(function(el){ bindPad(el, el.dataset.k); });
+
+  function inputFor(p, act){
+    if(p.id === 1){
+      if(act === "left")  return keys[KEYMAP.P1.left]  || touch.left;
+      if(act === "right") return keys[KEYMAP.P1.right] || touch.right;
+      if(act === "jump")  return keys[KEYMAP.P1.jump]  || touch.jump;
+      if(act === "shoot") return keys[KEYMAP.P1.shoot] || touch.shoot;
+    } else {
+      if(act === "left")  return keys[KEYMAP.P2.left];
+      if(act === "right") return keys[KEYMAP.P2.right];
+      if(act === "jump")  return keys[KEYMAP.P2.jump];
+      if(act === "shoot") return keys[KEYMAP.P2.shoot];
+    }
+  }
+
+  /* ================= 简易音效（WebAudio 合成，可静默失败） ================= */
+  var actx = null;
+  function beep(freq, dur, type, vol){
+    try{
+      if(!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+      var o = actx.createOscillator(), g = actx.createGain();
+      o.type = type || "square"; o.frequency.value = freq;
+      g.gain.setValueAtTime(vol || 0.05, actx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + dur);
+      o.connect(g); g.connect(actx.destination);
+      o.start(); o.stop(actx.currentTime + dur);
+    }catch(e){}
+  }
+
+  /* ================= 实体构造 ================= */
+  function makePlayer(id, x, color){
+    return {
+      id:id, x:x, y:GROUND_Y-56, w:30, h:56,
+      vx:0, vy:0, dir: id===1 ? 1 : -1,
+      hp:3, maxHp:3, onGround:false,
+      cool:0, inv:0, alive:true, color:color,
+      prevFeet:0
+    };
+  }
+
+  function spawnEnemy(type, refX){
+    var side = Math.random() < 0.5 ? -1 : 1;
+    var x = refX + side * (420 + Math.random() * 160);
+    x = Math.max(40, Math.min(WORLD_W - 50, x));
+    var e = {
+      type:type, x:x, y:GROUND_Y-52, w:30, h:52,
+      vx:0, vy:0, hp:1, alive:true, fireCool:60 + Math.random()*60,
+      dir: side < 0 ? 1 : -1, color: type==="gunner" ? "#c96b4a" : "#5a7d5a",
+      prevFeet:0
+    };
+    enemies.push(e);
+  }
+
+  function fireBullet(x, y, vx, vy, from){
+    bullets.push({ x:x, y:y, vx:vx, vy:vy, from:from, w:10, h:4, alive:true });
+  }
+
+  function boom(x, y, color, n){
+    for(var i=0;i<(n||12);i++){
+      var a = Math.random()*Math.PI*2, sp = 1+Math.random()*3;
+      particles.push({ x:x, y:y, vx:Math.cos(a)*sp, vy:Math.sin(a)*sp-1, life:30+Math.random()*20, color:color, size:2+Math.random()*3 });
+    }
+  }
+
+  /* ================= 关卡初始化 ================= */
+  function startGame(duo){
+    resetInputs(); // 开局前清空上一局残留的按键 / 触屏缓存
+    mode = duo ? 2 : 1;
+    players = [ makePlayer(1, 120, "#ff5b5b") ];
+    if(mode === 2) players.push(makePlayer(2, 200, "#5b9dff"));
+    enemies = []; bullets = []; particles = [];
+    waveQueue = WAVES.slice();
+    waveIndex = 0; waveTimer = 60;
+    score = 0; camX = 0; frame = 0;
+    state = STATE.PLAYING;
+    document.getElementById("menu").classList.add("hidden");
+    document.getElementById("over").classList.add("hidden");
+    document.getElementById("pad").classList.toggle("show", isTouchDevice());
+  }
+
+  function isTouchDevice(){
+    return ("ontouchstart" in window) || navigator.maxTouchPoints > 0;
+  }
+
+  /* ================= 更新逻辑 ================= */
+  function nearestAlivePlayer(ex){
+    var best = null, bd = 1e9;
+    players.forEach(function(p){
+      if(!p.alive) return;
+      var d = Math.abs(p.x - ex);
+      if(d < bd){ bd = d; best = p; }
+    });
+    return best;
+  }
+
+  function physics(ent){
+    ent.prevFeet = ent.y + ent.h;
+    ent.vy += GRAVITY;
+    ent.x += ent.vx;
+    ent.y += ent.vy;
+
+    // 平台单向碰撞
+    for(var i=0;i<platforms.length;i++){
+      var p = platforms[i];
+      if(ent.vy >= 0 && ent.x + ent.w > p.x && ent.x < p.x + p.w){
+        if(ent.prevFeet <= p.y + 4){
+          ent.y = p.y - ent.h;
+          ent.vy = 0; ent.onGround = true;
+        }
+      }
+    }
+    // 地面
+    if(ent.y + ent.h >= GROUND_Y){
+      ent.y = GROUND_Y - ent.h;
+      ent.vy = 0; ent.onGround = true;
+    } else {
+      if(ent.vy > 0) ent.onGround = false;
+    }
+    // 世界边界
+    ent.x = Math.max(10, Math.min(WORLD_W - ent.w - 10, ent.x));
+  }
+
+  function updatePlayer(p){
+    if(!p.alive) return;
+    var spd = 3.1;
+    var l = inputFor(p,"left"), r = inputFor(p,"right");
+    if(l){ p.vx = -spd; p.dir = -1; }
+    else if(r){ p.vx = spd; p.dir = 1; }
+    else p.vx = 0;
+
+    if(inputFor(p,"jump") && p.onGround){
+      p.vy = -11.6; p.onGround = false;
+      beep(300, .08, "square", .04);
+    }
+
+    physics(p);
+
+    if(p.cool > 0) p.cool--;
+    if(p.inv > 0) p.inv--;
+
+    if(inputFor(p,"shoot") && p.cool <= 0){
+      var bx = p.dir > 0 ? p.x + p.w : p.x;
+      var by = p.y + 18;
+      fireBullet(bx, by, p.dir * 8.5, 0, "player");
+      p.cool = 13;
+      beep(700, .05, "square", .035);
+    }
+  }
+
+  function updateEnemy(e){
+    if(!e.alive) return;
+    var target = nearestAlivePlayer(e.x);
+    if(!target){ e.vx = 0; return; }
+    var dx = target.x - e.x;
+    e.dir = dx > 0 ? 1 : -1;
+
+    if(e.type === "grunt"){
+      e.vx = e.dir * 1.15;
+    } else {
+      var dist = Math.abs(dx);
+      if(dist > 280){ e.vx = e.dir * 0.9; }
+      else if(dist < 160){ e.vx = -e.dir * 0.8; }
+      else e.vx = 0;
+
+      e.fireCool--;
+      if(e.fireCool <= 0 && dist < 520){
+        var dy = (target.y + 18) - (e.y + 18);
+        var len = Math.max(1, Math.abs(dx) + Math.abs(dy));
+        var vx = dx/len * 4.2, vy = dy/len * 4.2;
+        fireBullet(e.dir > 0 ? e.x+e.w : e.x, e.y+18, vx, vy, "enemy");
+        e.fireCool = 110 + Math.random()*50;
+        beep(220, .07, "sawtooth", .03);
+      }
+    }
+    physics(e);
+  }
+
+  function aabb(a, b){
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  function updateBullets(){
+    bullets.forEach(function(b){
+      b.x += b.vx; b.y += b.vy;
+      if(b.x < 0 || b.x > WORLD_W || b.y < 0 || b.y > VIEW_H) b.alive = false;
+    });
+    // 玩家子弹打敌人
+    bullets.forEach(function(b){
+      if(!b.alive || b.from !== "player") return;
+      enemies.forEach(function(e){
+        if(!e.alive) return;
+        if(aabb(b, e)){
+          b.alive = false; e.hp--;
+          boom(e.x+e.w/2, e.y+e.h/2, "#ffcf6a", 10);
+          if(e.hp <= 0){ e.alive = false; score += 100; beep(140, .18, "sawtooth", .06); }
+        }
+      });
+    });
+    // 敌人子弹打玩家
+    bullets.forEach(function(b){
+      if(!b.alive || b.from !== "enemy") return;
+      players.forEach(function(p){
+        if(!p.alive || p.inv > 0) return;
+        if(aabb(b, p)){
+          b.alive = false; hurtPlayer(p);
+        }
+      });
+    });
+    bullets = bullets.filter(function(b){ return b.alive; });
+  }
+
+  function hurtPlayer(p){
+    p.hp--; p.inv = 90;
+    boom(p.x+p.w/2, p.y+p.h/2, "#ff6b6b", 10);
+    beep(120, .2, "sawtooth", .06);
+    if(p.hp <= 0){
+      p.alive = false;
+      boom(p.x+p.w/2, p.y+p.h/2, "#ff5b5b", 22);
+      clearPlayerInputs(p.id); // 阵亡后清掉该玩家残留按键，防止方向卡住
+    }
+  }
+
+  function contactDamage(){
+    enemies.forEach(function(e){
+      if(!e.alive) return;
+      players.forEach(function(p){
+        if(!p.alive || p.inv > 0) return;
+        if(aabb(e, p)) hurtPlayer(p);
+      });
+    });
+  }
+
+  function updateParticles(){
+    particles.forEach(function(pt){
+      pt.x += pt.vx; pt.y += pt.vy; pt.vy += 0.06; pt.life--;
+    });
+    particles = particles.filter(function(pt){ return pt.life > 0; });
+  }
+
+  function updateWaves(){
+    if(waveQueue.length === 0) return;
+    if(enemies.some(function(e){ return e.alive; })) return;
+    waveTimer--;
+    if(waveTimer <= 0){
+      var wave = waveQueue.shift();
+      var ref = players[0] ? players[0].x : WORLD_W/2;
+      wave.forEach(function(cfg){ spawnEnemy(cfg[0], ref); });
+      waveIndex++;
+      waveTimer = 150;
+    }
+  }
+
+  function checkEnd(){
+    var aliveP = players.filter(function(p){ return p.alive; }).length;
+    if(aliveP === 0){ endGame(false); return; }
+    if(waveQueue.length === 0 && !enemies.some(function(e){ return e.alive; })){
+      endGame(true);
+    }
+  }
+
+  function endGame(win){
+    state = STATE.OVER;
+    resetInputs(); // 结算时清空全部输入缓存，避免重开后方向 / 射击残留
+    var t = document.getElementById("resultTitle");
+    t.textContent = win ? "任务完成 · 胜利！" : "阵地失守 · 战败";
+    t.className = "result-title " + (win ? "win" : "lose");
+    document.getElementById("resultStats").innerHTML =
+      "得分：" + score + "<br>剩余生命：" + players.map(function(p){ return p.alive ? p.hp : 0; }).join(" / ");
+    document.getElementById("over").classList.remove("hidden");
+    document.getElementById("pad").classList.remove("show");
+  }
+
+  function update(){
+    frame++;
+    players.forEach(updatePlayer);
+    enemies.forEach(updateEnemy);
+    updateBullets();
+    contactDamage();
+    updateParticles();
+    updateWaves();
+
+    // 相机跟随
+    var refs = players.filter(function(p){ return p.alive; });
+    var cx = WORLD_W/2;
+    if(refs.length){
+      var avg = refs.reduce(function(s,p){ return s + p.x; },0)/refs.length;
+      cx = avg;
+    }
+    camX = Math.max(0, Math.min(WORLD_W - VIEW_W, cx - VIEW_W/2));
+
+    checkEnd();
+  }
+
+  /* ================= 渲染 ================= */
+  function drawBackground(){
+    // 天空渐变
+    var sky = ctx.createLinearGradient(0,0,0,VIEW_H);
+    sky.addColorStop(0,"#10242e"); sky.addColorStop(0.6,"#1d3a34"); sky.addColorStop(1,"#27463a");
+    ctx.fillStyle = sky; ctx.fillRect(0,0,VIEW_W,VIEW_H);
+
+    // 远山（视差层 1）
+    ctx.fillStyle = "rgba(20,45,45,.55)";
+    ctx.beginPath();
+    var off1 = -camX * 0.2;
+    ctx.moveTo(0, VIEW_H);
+    for(var x=0;x<=VIEW_W;x+=40){
+      var y = 300 + Math.sin((x+off1)*0.012)*36 + Math.cos((x+off1)*0.005)*22;
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(VIEW_W, VIEW_H); ctx.closePath(); ctx.fill();
+
+    // 近树丛（视差层 2）
+    ctx.fillStyle = "rgba(18,40,28,.8)";
+    var off2 = -camX * 0.45;
+    for(var i=0;i<14;i++){
+      var bx = ((i*220 + off2) % (VIEW_W+200));
+      if(bx < -100) bx += VIEW_W+200;
+      ctx.beginPath();
+      ctx.arc(bx, GROUND_Y+6, 46, Math.PI, 0);
+      ctx.fill();
+    }
+
+    // 地面
+    var grd = ctx.createLinearGradient(0,GROUND_Y,0,VIEW_H);
+    grd.addColorStop(0,"#3a5a3c"); grd.addColorStop(1,"#1d2f22");
+    ctx.fillStyle = grd; ctx.fillRect(0,GROUND_Y,VIEW_W,VIEW_H-GROUND_Y);
+    // 地面横向透视纹理
+    ctx.strokeStyle = "rgba(0,0,0,.18)";
+    for(var gx=0; gx<WORLD_W; gx+=80){
+      var sx = gx - camX;
+      if(sx < -20 || sx > VIEW_W+20) continue;
+      ctx.beginPath(); ctx.moveTo(sx, GROUND_Y); ctx.lineTo(sx-14, VIEW_H); ctx.stroke();
+    }
+  }
+
+  function drawPlatforms(){
+    platforms.forEach(function(p){
+      var x = p.x - camX;
+      ctx.fillStyle = "#4a3b2a";
+      ctx.fillRect(x, p.y, p.w, p.h);
+      ctx.fillStyle = "#6b573c";
+      ctx.fillRect(x, p.y, p.w, 5);
+    });
+  }
+
+  function drawShadow(x, y, w){
+    ctx.fillStyle = "rgba(0,0,0,.3)";
+    ctx.beginPath();
+    ctx.ellipse(x+w/2, y+4, w*0.55, 7, 0, 0, Math.PI*2);
+    ctx.fill();
+  }
+
+  function drawSoldier(p, isEnemy){
+    var x = p.x - camX, y = p.y;
+    if(x < -70 || x > VIEW_W+70) return;
+    if(!p.alive) return;
+    drawShadow(p.x - camX, p.y + p.h, p.w);
+
+    if(p.inv > 0 && Math.floor(frame/4)%2===0) return; // 无敌闪烁
+
+    // 角色配色：玩家红 / 玩家蓝 / 敌方步兵 / 敌方枪手
+    var pal;
+    if(isEnemy){
+      pal = p.type === "gunner"
+        ? {main:"#c96b4a", dark:"#8f452f", helm:"#5e3222", skin:"#e0b48c"}
+        : {main:"#5a7d5a", dark:"#3a553a", helm:"#2e442e", skin:"#e0b48c"};
+    } else {
+      pal = p.id === 1
+        ? {main:"#d94b3f", dark:"#8f2a22", helm:"#7a2018", skin:"#f2c9a0"}
+        : {main:"#3f7fd9", dark:"#23508f", helm:"#1c3f6e", skin:"#f2c9a0"};
+    }
+    var uid = p.id || (p.type === "gunner" ? 2 : 1);
+
+    ctx.save();
+    ctx.translate(x + p.w/2, y);
+    ctx.scale(p.dir, 1);
+
+    var airborne = !p.onGround;
+    var moving = Math.abs(p.vx) > 0.2;
+    var phase = frame * 0.28 + uid * 1.7;
+    var step = airborne ? 0 : Math.sin(phase) * (moving ? 4 : 0);
+
+    // 背包（背后）
+    ctx.fillStyle = pal.dark;
+    ctx.fillRect(-15, 16, 6, 18);
+
+    // 后腿 + 后靴
+    ctx.fillStyle = pal.dark;
+    if(airborne){
+      ctx.fillRect(-8, 36, 7, 12);
+      ctx.fillStyle = "#171a1c";
+      ctx.fillRect(-9, 46, 8, 6);
+    } else {
+      ctx.fillRect(-9 - step, 36, 7, 16);
+      ctx.fillStyle = "#171a1c";
+      ctx.fillRect(-9 - step, 50, 8, 6);
+    }
+
+    // 躯干作战服
+    ctx.fillStyle = pal.main;
+    ctx.fillRect(-10, 15, 20, 21);
+    ctx.fillStyle = pal.dark;
+    ctx.fillRect(6, 15, 4, 21); // 侧身阴影
+    // 腰带
+    ctx.fillStyle = "#2a2118";
+    ctx.fillRect(-10, 32, 20, 4);
+    // 胸前斜挎弹药带
+    ctx.strokeStyle = "#2a2118"; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(-8, 17); ctx.lineTo(8, 30); ctx.stroke();
+
+    // 头部
+    ctx.fillStyle = pal.skin;
+    ctx.beginPath(); ctx.arc(2, 8, 7, 0, Math.PI*2); ctx.fill();
+    // 头盔（半圆 + 前帽檐）
+    ctx.fillStyle = pal.helm;
+    ctx.beginPath(); ctx.arc(2, 6, 8, Math.PI*0.95, Math.PI*2.05); ctx.fill();
+    ctx.fillRect(-6, 4, 16, 4);
+    // 眼睛 / 枪手墨镜
+    if(isEnemy && p.type === "gunner"){
+      ctx.fillStyle = "#151515";
+      ctx.fillRect(3, 7, 7, 3);
+    } else {
+      ctx.fillStyle = "#1a1a1a";
+      ctx.fillRect(5, 8, 2.5, 2.5);
+    }
+
+    // 前手臂 + 步枪
+    ctx.fillStyle = pal.dark;
+    ctx.fillRect(4, 19, 14, 6);
+    ctx.fillStyle = "#1c1c1c";
+    ctx.fillRect(10, 19, 26, 5);   // 枪身
+    ctx.fillRect(10, 24, 5, 6);    // 弹匣
+    ctx.fillStyle = "#333333";
+    ctx.fillRect(34, 18, 4, 7);    // 枪口
+
+    // 前腿 + 前靴
+    ctx.fillStyle = pal.main;
+    if(airborne){
+      ctx.fillRect(1, 36, 7, 10);
+      ctx.fillStyle = "#171a1c";
+      ctx.fillRect(1, 44, 8, 6);
+    } else {
+      ctx.fillRect(2 + step, 36, 7, 16);
+      ctx.fillStyle = "#171a1c";
+      ctx.fillRect(2 + step, 50, 8, 6);
+    }
+
+    ctx.restore();
+  }
+
+  function drawBullets(){
+    bullets.forEach(function(b){
+      var x = b.x - camX;
+      ctx.fillStyle = b.from === "player" ? "#ffe27a" : "#ff7a5b";
+      ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 8;
+      ctx.fillRect(x, b.y, b.w, b.h);
+      ctx.shadowBlur = 0;
+    });
+  }
+
+  function drawParticles(){
+    particles.forEach(function(pt){
+      ctx.globalAlpha = Math.max(0, pt.life/40);
+      ctx.fillStyle = pt.color;
+      ctx.fillRect(pt.x - camX, pt.y, pt.size, pt.size);
+    });
+    ctx.globalAlpha = 1;
+  }
+
+  function drawHUD(){
+    ctx.textBaseline = "top";
+    // 生命
+    players.forEach(function(p, idx){
+      var label = p.id === 1 ? "P1" : "P2";
+      ctx.fillStyle = p.color;
+      ctx.font = "bold 16px sans-serif";
+      ctx.fillText(label, 16 + idx*110, 16);
+      for(var i=0;i<p.maxHp;i++){
+        ctx.fillStyle = i < p.hp ? "#ff5b5b" : "rgba(255,255,255,.2)";
+        ctx.beginPath();
+        ctx.arc(44 + idx*110 + i*18, 24, 7, 0, Math.PI*2);
+        ctx.fill();
+      }
+    });
+    // 分数
+    ctx.fillStyle = "#ffe27a";
+    ctx.font = "bold 18px sans-serif";
+    ctx.fillText("得分 " + score, VIEW_W - 130, 16);
+  }
+
+  function render(){
+    drawBackground();
+    drawPlatforms();
+    enemies.forEach(function(e){ drawSoldier(e, true); });
+    players.forEach(function(p){ drawSoldier(p, false); });
+    drawBullets();
+    drawParticles();
+    drawHUD();
+  }
+
+  /* ================= 主循环 ================= */
+  function loop(){
+    if(state === STATE.PLAYING){
+      update();
+    }
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  /* ================= 菜单事件 ================= */
+  document.getElementById("btnSolo").addEventListener("click", function(){ startGame(false); });
+  document.getElementById("btnDuo").addEventListener("click", function(){ startGame(true); });
+  document.getElementById("btnRestart").addEventListener("click", function(){ startGame(mode === 2); });
+  document.getElementById("btnMenu").addEventListener("click", function(){
+    state = STATE.MENU;
+    resetInputs();
+    document.getElementById("over").classList.add("hidden");
+    document.getElementById("menu").classList.remove("hidden");
+    document.getElementById("pad").classList.remove("show");
+  });
+
+  loop();
+})();
+</script>
+</body>
+</html>
